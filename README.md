@@ -2,7 +2,7 @@
 
 ## 🎯 Rezumat
 
-Aceasta este o aplicație **Streamlit** completă pentru **Analiza Explorativă de Date (EDA)** cu implementarea tuturor **5 cerințelor** ale temei.
+Aceasta este o aplicație **Streamlit** completă cu implementarea tuturor **5 cerințelor** ale temei.
 
 ---
 

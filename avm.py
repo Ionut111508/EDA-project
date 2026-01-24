@@ -1,12 +1,3 @@
-"""
-Cerinte:
-1. CERINȚA 1: Încărcare și Filtrare Date
-2. CERINȚA 2: Analiza Descriptivă
-3. CERINȚA 3: Distribuții Numerice
-4. CERINȚA 4: Distribuții Categorice
-5. CERINȚA 5: Corelații și Outlieri
-"""
-
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -16,18 +7,40 @@ import plotly.express as px
 import plotly.graph_objects as go
 from scipy import stats
 import warnings
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import StandardScaler, MinMaxScaler, LabelEncoder, OneHotEncoder
+from sklearn.impute import SimpleImputer
+from sklearn.feature_selection import SelectKBest, f_classif, f_regression
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.linear_model import LogisticRegression, LinearRegression, Ridge, Lasso
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, GradientBoostingClassifier, GradientBoostingRegressor
+from sklearn.svm import SVC, SVR
+from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score, 
+                            confusion_matrix, roc_auc_score, mean_absolute_error, 
+                            mean_squared_error, r2_score, classification_report, roc_curve, auc)
+import xgboost as xgb
+from sklearn.preprocessing import LabelBinarizer
+import pickle
+import json
+from datetime import datetime
 
 warnings.filterwarnings('ignore')
 
-# Configurare pagină
+# ============================================================================
+# PAGE CONFIG
+# ============================================================================
 st.set_page_config(
-    page_title="EDA - Analiza Volumelor Mari de Date",
-    page_icon="📊",
+    page_title="EDA & ML - Analiza și Modelarea Date",
+    page_icon="🤖",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# CSS personalizat
+# ============================================================================
+# CUSTOM CSS
+# ============================================================================
 st.markdown("""
 <style>
     .header-main {
@@ -65,764 +78,1040 @@ st.markdown("""
         border-radius: 8px;
         border-left: 5px solid #ffc107;
     }
+    .error-message {
+        background-color: #f8d7da;
+        color: #721c24;
+        padding: 1rem;
+        border-radius: 8px;
+        border-left: 5px solid #dc3545;
+    }
+    .info-message {
+        background-color: #d1ecf1;
+        color: #0c5460;
+        padding: 1rem;
+        border-radius: 8px;
+        border-left: 5px solid #17a2b8;
+    }
+    table {
+        width: 100%;
+        border-collapse: collapse;
+    }
+    th {
+        background-color: #3498db;
+        color: white;
+        padding: 0.8rem;
+        text-align: left;
+    }
+    td {
+        padding: 0.6rem;
+        border-bottom: 1px solid #ddd;
+    }
 </style>
 """, unsafe_allow_html=True)
 
+# ============================================================================
+# SESSION STATE INITIALIZATION
+# ============================================================================
+if 'data' not in st.session_state:
+    st.session_state.data = None
+if 'preprocessor' not in st.session_state:
+    st.session_state.preprocessor = None
+if 'X_train' not in st.session_state:
+    st.session_state.X_train = None
+if 'X_test' not in st.session_state:
+    st.session_state.X_test = None
+if 'y_train' not in st.session_state:
+    st.session_state.y_train = None
+if 'y_test' not in st.session_state:
+    st.session_state.y_test = None
+if 'X_train_processed' not in st.session_state:
+    st.session_state.X_train_processed = None
+if 'X_test_processed' not in st.session_state:
+    st.session_state.X_test_processed = None
+if 'models' not in st.session_state:
+    st.session_state.models = {}
+if 'metrics' not in st.session_state:
+    st.session_state.metrics = {}
+if 'problem_type' not in st.session_state:
+    st.session_state.problem_type = None
 
-# ============= UTILITĂȚI GENERALE =============
+# ============================================================================
+# HELPER FUNCTIONS
+# ============================================================================
 
-@st.cache_data(ttl=3600)
-def load_csv_data(uploaded_file):
-    """Încarcă date din fișier CSV cu caching."""
+def load_data(uploaded_file):
+    """Încărcarea datelor din CSV/Excel"""
     try:
-        dataset_df = pd.read_csv(uploaded_file)
-        return dataset_df, None
-    except Exception as error_message:
-        return None, str(error_message)
+        if uploaded_file.name.endswith('.csv'):
+            return pd.read_csv(uploaded_file)
+        else:
+            return pd.read_excel(uploaded_file)
+    except Exception as e:
+        st.error(f"Eroare la încărcare: {e}")
+        return None
 
+def get_numeric_cols(df):
+    """Obține coloanele numerice"""
+    return df.select_dtypes(include=[np.number]).columns.tolist()
 
-@st.cache_data(ttl=3600)
-def load_excel_data(uploaded_file):
-    """Încarcă date din fișier Excel cu caching."""
-    try:
-        dataset_df = pd.read_excel(uploaded_file)
-        return dataset_df, None
-    except Exception as error_message:
-        return None, str(error_message)
+def get_categorical_cols(df):
+    """Obține coloanele categorice"""
+    return df.select_dtypes(include=['object', 'category']).columns.tolist()
 
+def detect_problem_type(target_col, df):
+    """Detectează tip problemă: clasificare sau regresie"""
+    if df[target_col].dtype in ['object', 'category']:
+        return 'classification'
+    else:
+        n_unique = df[target_col].nunique()
+        if n_unique <= 20:
+            return 'classification'
+        else:
+            return 'regression'
 
-def get_numeric_columns(dataset_df):
-    """Extrage coloanele numerice din DataFrame."""
-    return dataset_df.select_dtypes(include=[np.number]).columns.tolist()
-
-
-def get_categorical_columns(dataset_df):
-    """Extrage coloanele categorice din DataFrame."""
-    return dataset_df.select_dtypes(include=['object']).columns.tolist()
-
-
-# ============= CERINȚA 1: ÎNCĂRCARE ȘI FILTRARE DATE =============
-
-def requirement_1_load_and_filter_data():
-    """CERINȚA 1: Încărcare fișier, validare, filtrare cu slidere și multiselect"""
+def build_preprocessor(numeric_cols, categorical_cols, impute_strategy='mean', scaling_method='standard'):
+    """Construiește preprocessor Pipeline"""
     
-    st.markdown('<h1 class="header-main">📂 CERINȚA 1: Încărcare și Filtrare Date</h1>', 
-                unsafe_allow_html=True)
+    numeric_transformer = Pipeline(steps=[
+        ('imputer', SimpleImputer(strategy=impute_strategy)),
+        ('scaler', StandardScaler() if scaling_method == 'standard' else 
+                  (MinMaxScaler() if scaling_method == 'minmax' else 'passthrough'))
+    ])
     
-    st.markdown("""
-    ### Funcționalități:
-    - ✅ Încărcare CSV sau Excel
-    - ✅ Validare fișier
-    - ✅ Afișare primele 10 rânduri
-    - ✅ Slidere pentru coloane numerice
-    - ✅ Multiselect pentru coloane categorice
-    - ✅ Afișare count rânduri înainte/după filtrare
-    """)
+    categorical_transformer = Pipeline(steps=[
+        ('imputer', SimpleImputer(strategy='most_frequent')),
+        ('onehot', OneHotEncoder(handle_unknown='ignore', sparse_output=False))
+    ])
     
-    # Secțiunea de încărcare fișier
-    st.markdown('<h2 class="header-section">📥 Pasul 1: Încarcă Fișierul</h2>', 
-                unsafe_allow_html=True)
-    
-    uploaded_file = st.file_uploader(
-        "Selectează fișier CSV sau Excel:",
-        type=["csv", "xlsx", "xls"],
-        help="Format acceptat: CSV, XLSX"
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ('num', numeric_transformer, numeric_cols),
+            ('cat', categorical_transformer, categorical_cols)
+        ],
+        remainder='drop'
     )
     
-    if uploaded_file is None:
-        st.info("⏳ Așteaptă... nu ai selectat niciun fișier")
-        return
+    return preprocessor
+
+def get_model(model_name, problem_type, hyperparams):
+    """Obține model ML cu hyperparametri"""
     
-    # Detectare format și încărcare
-    file_extension = uploaded_file.name.split('.')[-1].lower()
+    if problem_type == 'classification':
+        if model_name == 'Logistic Regression':
+            return LogisticRegression(
+                max_iter=hyperparams.get('max_iter', 1000),
+                C=hyperparams.get('C', 1.0),
+                random_state=42
+            )
+        elif model_name == 'Random Forest':
+            return RandomForestClassifier(
+                n_estimators=hyperparams.get('n_estimators', 100),
+                max_depth=hyperparams.get('max_depth', None),
+                min_samples_split=hyperparams.get('min_samples_split', 2),
+                random_state=42
+            )
+        elif model_name == 'SVM':
+            return SVC(
+                kernel=hyperparams.get('kernel', 'rbf'),
+                C=hyperparams.get('C', 1.0),
+                probability=True,
+                random_state=42
+            )
+        elif model_name == 'KNN':
+            return KNeighborsClassifier(
+                n_neighbors=hyperparams.get('n_neighbors', 5),
+                weights=hyperparams.get('weights', 'uniform')
+            )
+        elif model_name == 'XGBoost':
+            return xgb.XGBClassifier(
+                n_estimators=hyperparams.get('n_estimators', 100),
+                max_depth=hyperparams.get('max_depth', 6),
+                learning_rate=hyperparams.get('learning_rate', 0.1),
+                random_state=42
+            )
+    else:  # regression
+        if model_name == 'Linear Regression':
+            return LinearRegression()
+        elif model_name == 'Ridge':
+            return Ridge(
+                alpha=hyperparams.get('alpha', 1.0)
+            )
+        elif model_name == 'Lasso':
+            return Lasso(
+                alpha=hyperparams.get('alpha', 1.0),
+                max_iter=hyperparams.get('max_iter', 1000)
+            )
+        elif model_name == 'Random Forest':
+            return RandomForestRegressor(
+                n_estimators=hyperparams.get('n_estimators', 100),
+                max_depth=hyperparams.get('max_depth', None),
+                min_samples_split=hyperparams.get('min_samples_split', 2),
+                random_state=42
+            )
+        elif model_name == 'SVR':
+            return SVR(
+                kernel=hyperparams.get('kernel', 'rbf'),
+                C=hyperparams.get('C', 1.0)
+            )
+        elif model_name == 'XGBoost':
+            return xgb.XGBRegressor(
+                n_estimators=hyperparams.get('n_estimators', 100),
+                max_depth=hyperparams.get('max_depth', 6),
+                learning_rate=hyperparams.get('learning_rate', 0.1),
+                random_state=42
+            )
+
+def can_stratify(y):
+    """Verifică dacă stratificarea e posibilă (fiecare clasă trebuie >= 2 members)"""
+    from collections import Counter
+    class_counts = Counter(y)
+    return all(count >= 2 for count in class_counts.values())
+
+def calculate_metrics(y_true, y_pred, y_pred_proba=None, problem_type='classification'):
+    """Calculează metrici pentru model"""
     
-    if file_extension == "csv":
-        original_dataset_df, load_error = load_csv_data(uploaded_file)
+    metrics = {}
+    
+    if problem_type == 'classification':
+        metrics['Accuracy'] = accuracy_score(y_true, y_pred)
+        metrics['Precision'] = precision_score(y_true, y_pred, average='weighted', zero_division=0)
+        metrics['Recall'] = recall_score(y_true, y_pred, average='weighted', zero_division=0)
+        metrics['F1'] = f1_score(y_true, y_pred, average='weighted', zero_division=0)
+        
+        if y_pred_proba is not None and len(np.unique(y_true)) == 2:
+            metrics['ROC-AUC'] = roc_auc_score(y_true, y_pred_proba[:, 1])
+        
+        metrics['conf_matrix'] = confusion_matrix(y_true, y_pred)
     else:
-        original_dataset_df, load_error = load_excel_data(uploaded_file)
+        metrics['MAE'] = mean_absolute_error(y_true, y_pred)
+        metrics['MSE'] = mean_squared_error(y_true, y_pred)
+        metrics['RMSE'] = np.sqrt(mean_squared_error(y_true, y_pred))
+        metrics['R²'] = r2_score(y_true, y_pred)
     
-    if load_error:
-        st.error(f"❌ Eroare la citirea fișierului: {load_error}")
-        return
-    
-    if original_dataset_df is None or original_dataset_df.empty:
-        st.error("❌ Fișierul este gol sau invalid")
-        return
-    
-    # Validare și confirmare
-    st.success(f"✅ Fișier încărcat cu succes: {uploaded_file.name}")
-    
-    # Metrici inițiale
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("📊 Total Rânduri", f"{len(original_dataset_df):,}")
-    with col2:
-        st.metric("📋 Total Coloane", len(original_dataset_df.columns))
-    with col3:
-        memory_usage_mb = original_dataset_df.memory_usage(deep=True).sum() / 1024 / 1024
-        st.metric("💾 Memorie", f"{memory_usage_mb:.2f} MB")
-    with col4:
-        missing_percentage = (original_dataset_df.isnull().sum().sum() / 
-                             (len(original_dataset_df) * len(original_dataset_df.columns)) * 100)
-        st.metric("⚠️ Valori Lipsă", f"{missing_percentage:.1f}%")
-    
-    # Afișare primele 10 rânduri
-    st.markdown('<h2 class="header-section">👀 Pasul 2: Primele 10 Rânduri</h2>', 
-                unsafe_allow_html=True)
-    
-    n_rows_to_display = st.slider("Număr rânduri de afișat:", 5, 50, 10)
-    st.dataframe(original_dataset_df.head(n_rows_to_display), use_container_width=True)
-    
-    # Secțiunea de filtrare
-    st.markdown('<h2 class="header-section">🔍 Pasul 3: Filtrare Date</h2>', 
-                unsafe_allow_html=True)
-    
-    numeric_column_list = get_numeric_columns(original_dataset_df)
-    categorical_column_list = get_categorical_columns(original_dataset_df)
-    
-    filtered_dataset_df = original_dataset_df.copy()
-    applied_filters = []
-    
-    # Slidere pentru coloane numerice
-    if numeric_column_list:
-        st.markdown("#### 📈 Filtrare Coloane Numerice (Slidere)")
-        
-        for numeric_column in numeric_column_list:
-            column_min = float(original_dataset_df[numeric_column].min())
-            column_max = float(original_dataset_df[numeric_column].max())
-            
-            selected_min, selected_max = st.slider(
-                f"{numeric_column}:",
-                min_value=column_min,
-                max_value=column_max,
-                value=(column_min, column_max),
-                key=f"slider_{numeric_column}"
-            )
-            
-            # Aplică filtru
-            if selected_min > column_min or selected_max < column_max:
-                filtered_dataset_df = filtered_dataset_df[
-                    (filtered_dataset_df[numeric_column] >= selected_min) &
-                    (filtered_dataset_df[numeric_column] <= selected_max)
-                ]
-                applied_filters.append(f"{numeric_column}: [{selected_min}, {selected_max}]")
-    
-    # Multiselect pentru coloane categorice
-    if categorical_column_list:
-        st.markdown("#### 🏷️ Filtrare Coloane Categorice (Multiselect)")
-        
-        for categorical_column in categorical_column_list:
-            unique_categories = original_dataset_df[categorical_column].unique().tolist()
-            
-            selected_categories = st.multiselect(
-                f"{categorical_column}:",
-                options=unique_categories,
-                default=unique_categories,
-                key=f"multiselect_{categorical_column}"
-            )
-            
-            # Aplică filtru
-            if len(selected_categories) < len(unique_categories):
-                filtered_dataset_df = filtered_dataset_df[
-                    filtered_dataset_df[categorical_column].isin(selected_categories)
-                ]
-                applied_filters.append(f"{categorical_column}: {len(selected_categories)} din {len(unique_categories)}")
-    
-    # Afișare rezultate filtrare
-    st.markdown('<h2 class="header-section">📊 Pasul 4: Rezultate Filtrare</h2>', 
-                unsafe_allow_html=True)
-    
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.metric("📥 Rânduri Înainte", f"{len(original_dataset_df):,}")
-    with col2:
-        st.metric("📤 Rânduri După", f"{len(filtered_dataset_df):,}")
-    with col3:
-        removed_count = len(original_dataset_df) - len(filtered_dataset_df)
-        removal_percentage = (removed_count / len(original_dataset_df) * 100) if len(original_dataset_df) > 0 else 0
-        st.metric("❌ Rânduri Eliminate", f"{removed_count} ({removal_percentage:.1f}%)")
-    
-    if applied_filters:
-        with st.expander("Filtre Aplicate:"):
-            for applied_filter in applied_filters:
-                st.write(f"• {applied_filter}")
-    
-    # Afișare DataFrame filtrat
-    st.markdown('<h2 class="header-section">📋 DataFrame Filtrat</h2>', 
-                unsafe_allow_html=True)
-    
-    st.dataframe(filtered_dataset_df, use_container_width=True)
-    
-    # Salvare în session state
-    st.session_state['original_data'] = original_dataset_df
-    st.session_state['filtered_data'] = filtered_dataset_df
-    
-    st.success("✅ CERINȚA 1 COMPLETĂ!")
+    return metrics
 
+# ============================================================================
+# MAIN APP
+# ============================================================================
 
-# ============= CERINȚA 2: ANALIZA DESCRIPTIVĂ =============
+st.markdown("""
+<div class="header-main">🤖 EDA & ML Platform</div>
+""", unsafe_allow_html=True)
 
-def requirement_2_descriptive_analysis():
-    """CERINȚA 2: Analiza descriptivă - tipuri date, valori lipsă, statistici"""
-    
-    st.markdown('<h1 class="header-main">📊 CERINȚA 2: Analiza Descriptivă</h1>', 
-                unsafe_allow_html=True)
-    
-    st.markdown("""
-    ### Funcționalități:
-    - ✅ Afișare rânduri, coloane, tipuri date
-    - ✅ Identificare valori lipsă
-    - ✅ Calcul procent valori lipsă
-    - ✅ Grafic vizualizare NaN
-    - ✅ Statistici descriptive
-    """)
-    
-    if 'original_data' not in st.session_state:
-        st.warning("⚠️ Încarcă mai întâi date în CERINȚA 1")
-        return
-    
-    dataset_df = st.session_state['original_data'].copy()
-    
-    # Informații generale
-    st.markdown('<h2 class="header-section">📐 Informații Generale</h2>', 
-                unsafe_allow_html=True)
-    
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("📊 Total Rânduri", f"{len(dataset_df):,}")
-    with col2:
-        st.metric("📋 Total Coloane", len(dataset_df.columns))
-    with col3:
-        total_cells = len(dataset_df) * len(dataset_df.columns)
-        total_missing = dataset_df.isnull().sum().sum()
-        st.metric("⚠️ Total NaN", f"{total_missing:,}")
-    with col4:
-        missing_pct = (total_missing / total_cells * 100) if total_cells > 0 else 0
-        st.metric("📉 Procent NaN", f"{missing_pct:.2f}%")
-    
-    # Tipuri de date
-    st.markdown('<h2 class="header-section">🏷️ Tipuri de Date</h2>', 
-                unsafe_allow_html=True)
+st.markdown("Analiză și modelarea datelor cu Streamlit + scikit-learn")
+st.markdown("---")
+
+# Sidebar Navigation
+st.sidebar.markdown("# 📊 Navigație")
+st.sidebar.markdown("---")
+
+sections = [
+    "📥 Încărcare Date",
+    "📋 Part 1: Problem Setup",
+    "🔧 Part 2: Preprocessing",
+    "📊 Part 3: Train/Test Split",
+    "🤖 Part 4: ML Models",
+    "📈 Part 5: Evaluare & Comparație",
+    "🎯 Predicții"
+]
+
+selected_section = st.sidebar.radio("Selectează Secțiune:", sections)
+
+st.sidebar.markdown("---")
+if st.session_state.data is not None:
+    st.sidebar.info(f"✅ Date încărcate: {st.session_state.data.shape[0]} rânduri, {st.session_state.data.shape[1]} coloane")
+else:
+    st.sidebar.warning("⚠️ Nicio dată încărcată")
+
+# ============================================================================
+# SECTION: DATA LOADING
+# ============================================================================
+if selected_section == "📥 Încărcare Date":
+    st.markdown("<div class='header-section'>📥 Încărcarea Datelor</div>", unsafe_allow_html=True)
     
     col1, col2 = st.columns(2)
     
     with col1:
-        data_types_info = pd.DataFrame({
-            'Coloană': dataset_df.columns,
-            'Tip': dataset_df.dtypes.astype(str),
-            'Non-Null': dataset_df.count().values,
-            'Null': dataset_df.isnull().sum().values
-        })
-        st.dataframe(data_types_info, use_container_width=True)
+        uploaded_file = st.file_uploader("Selectează fișier CSV/Excel:", type=['csv', 'xlsx', 'xls'])
+        
+        if uploaded_file:
+            df = load_data(uploaded_file)
+            if df is not None:
+                st.session_state.data = df
+                st.markdown("<div class='success-message'>✅ Date încărcate cu succes!</div>", unsafe_allow_html=True)
     
     with col2:
-        type_distribution = dataset_df.dtypes.astype(str).value_counts()
-        type_fig = px.pie(
-            values=type_distribution.values,
-            names=type_distribution.index,
-            title="Distribuția Tipurilor de Date"
-        )
-        st.plotly_chart(type_fig, use_container_width=True)
+        if st.button("📂 Utilizare test_data.csv", use_container_width=True):
+            try:
+                df = pd.read_csv("test_data.csv")
+                st.session_state.data = df
+                st.markdown("<div class='success-message'>✅ Test data încărcate!</div>", unsafe_allow_html=True)
+            except:
+                st.error("Nu se poate citi test_data.csv")
     
-    # Valori lipsă
-    st.markdown('<h2 class="header-section">❓ Analiza Valorilor Lipsă</h2>', 
-                unsafe_allow_html=True)
-    
-    missing_values_info = pd.DataFrame({
-        'Coloană': dataset_df.columns,
-        'Valori Lipsă': dataset_df.isnull().sum().values,
-        'Procent': (dataset_df.isnull().sum() / len(dataset_df) * 100).round(2).values
-    }).sort_values('Valori Lipsă', ascending=False)
-    
-    columns_with_missing = missing_values_info[missing_values_info['Valori Lipsă'] > 0]
-    
-    if len(columns_with_missing) > 0:
+    if st.session_state.data is not None:
+        st.markdown("---")
+        st.subheader("📋 Preview Date")
+        
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Rânduri", st.session_state.data.shape[0])
+        with col2:
+            st.metric("Coloane", st.session_state.data.shape[1])
+        with col3:
+            st.metric("Memorie (MB)", f"{st.session_state.data.memory_usage(deep=True).sum() / 1024**2:.2f}")
+        with col4:
+            st.metric("NaN %", f"{(st.session_state.data.isnull().sum().sum() / (st.session_state.data.shape[0] * st.session_state.data.shape[1]) * 100):.2f}")
+        
+        st.dataframe(st.session_state.data.head(10), use_container_width=True)
+        
+        st.markdown("---")
+        st.subheader("📊 Info Coloane")
+        
+        info_df = pd.DataFrame({
+            'Coloană': st.session_state.data.columns,
+            'Tip': st.session_state.data.dtypes,
+            'NaN': st.session_state.data.isnull().sum(),
+            'NaN %': (st.session_state.data.isnull().sum() / len(st.session_state.data) * 100).round(2)
+        })
+        st.dataframe(info_df, use_container_width=True)
+
+# ============================================================================
+# SECTION: PART 1 - PROBLEM SETUP
+# ============================================================================
+elif selected_section == "📋 Part 1: Problem Setup":
+    if st.session_state.data is None:
+        st.error("❌ Trebuie să încarci datele mai întâi!")
+    else:
+        st.markdown("<div class='header-section'>📋 Part 1: Problem Setup</div>", unsafe_allow_html=True)
+        st.markdown("Selectează coloana țintă (target) și feature-urile pentru model")
+        
+        st.markdown("---")
+        
         col1, col2 = st.columns(2)
         
         with col1:
-            missing_fig = px.bar(
-                columns_with_missing,
-                x='Coloană',
-                y='Procent',
-                title='Procent Valori Lipsă pe Coloană',
-                text='Valori Lipsă'
+            st.subheader("🎯 Selectare Target")
+            target_col = st.selectbox(
+                "Coloană țintă (y):",
+                st.session_state.data.columns,
+                key="target_select"
             )
-            st.plotly_chart(missing_fig, use_container_width=True)
+            
+            if target_col:
+                st.session_state.problem_type = detect_problem_type(target_col, st.session_state.data)
+                
+                if st.session_state.problem_type == 'classification':
+                    st.info(f"📌 Tip problemă: **CLASIFICARE**\n\nClase: {st.session_state.data[target_col].nunique()}")
+                else:
+                    st.info(f"📌 Tip problemă: **REGRESIE**\n\nInterval: [{st.session_state.data[target_col].min():.2f}, {st.session_state.data[target_col].max():.2f}]")
         
         with col2:
-            st.dataframe(columns_with_missing, use_container_width=True)
+            st.subheader("📊 Selectare Features")
+            
+            feature_mode = st.radio("Opțiuni:", ["Selectare manuală", "Selectare automată", "Exclude coloane"])
+            
+            all_cols = [col for col in st.session_state.data.columns if col != target_col]
+            
+            if feature_mode == "Selectare manuală":
+                selected_features = st.multiselect(
+                    "Alege features:",
+                    all_cols,
+                    default=all_cols,
+                    key="manual_features"
+                )
+            elif feature_mode == "Selectare automată":
+                selected_features = all_cols
+                st.success(f"✅ Selectate {len(selected_features)} coloane")
+            else:  # Exclude
+                exclude_cols = st.multiselect(
+                    "Exclude coloane:",
+                    all_cols,
+                    key="exclude_features"
+                )
+                selected_features = [col for col in all_cols if col not in exclude_cols]
         
-        # Heatmap valori lipsă
-        st.markdown("#### Heatmap Valori Lipsă (Primele 50 Rânduri)")
-        fig, axis = plt.subplots(figsize=(12, 6))
-        sns.heatmap(
-            dataset_df.head(50).isnull(),
-            cmap=['white', 'red'],
-            cbar=False,
-            yticklabels=False,
-            ax=axis
-        )
-        axis.set_title("Alb = Prezent, Roșu = Lipsă")
-        st.pyplot(fig)
+        st.markdown("---")
+        
+        if st.button("✅ Salvează Setup", use_container_width=True, type="primary"):
+            st.session_state.target_col = target_col
+            st.session_state.selected_features = selected_features
+            st.markdown("<div class='success-message'>✅ Setup salvat! Mergi la Preprocessing.</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+        st.subheader("📊 Rezumat")
+        
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric("Target", target_col)
+        with col2:
+            st.metric("Features", len(selected_features))
+        with col3:
+            st.metric("Problem Type", st.session_state.problem_type or "N/A")
+
+# ============================================================================
+# SECTION: PART 2 - PREPROCESSING
+# ============================================================================
+elif selected_section == "🔧 Part 2: Preprocessing":
+    if st.session_state.data is None or not hasattr(st.session_state, 'target_col'):
+        st.error("❌ Trebuie să completezi Part 1 mai întâi!")
     else:
-        st.success("✅ Nu există valori lipsă în dataset!")
-    
-    # Statistici descriptive
-    st.markdown('<h2 class="header-section">📈 Statistici Descriptive</h2>', 
-                unsafe_allow_html=True)
-    
-    numeric_cols = get_numeric_columns(dataset_df)
-    
-    if numeric_cols:
-        st.markdown("#### Coloane Numerice")
-        descriptive_stats = dataset_df[numeric_cols].describe()
-        st.dataframe(descriptive_stats, use_container_width=True)
-    
-    categorical_cols = get_categorical_columns(dataset_df)
-    
-    if categorical_cols:
-        st.markdown("#### Coloane Categorice")
+        st.markdown("<div class='header-section'>🔧 Part 2: Preprocessing Pipeline</div>", unsafe_allow_html=True)
         
-        categorical_summary = pd.DataFrame({
-            col: [
-                dataset_df[col].nunique(),
-                dataset_df[col].mode()[0] if len(dataset_df[col].mode()) > 0 else 'N/A',
-                dataset_df[col].value_counts().iloc[0] if len(dataset_df[col]) > 0 else 0,
-                f"{(dataset_df[col].value_counts().iloc[0] / len(dataset_df) * 100):.1f}%"
-            ]
-            for col in categorical_cols
-        }, index=['Valori Unice', 'Cel Mai Frecvent', 'Frecvență', 'Procent']).T
+        df = st.session_state.data
+        numeric_cols = [col for col in st.session_state.selected_features if df[col].dtype in ['int64', 'float64']]
+        categorical_cols = [col for col in st.session_state.selected_features if df[col].dtype in ['object', 'category']]
         
-        st.dataframe(categorical_summary, use_container_width=True)
-    
-    st.success("✅ CERINȚA 2 COMPLETĂ!")
-
-
-# ============= CERINȚA 3: DISTRIBUȚII NUMERICE =============
-
-def requirement_3_numeric_distributions():
-    """CERINȚA 3: Histograme, box plots, statistici pentru coloane numerice"""
-    
-    st.markdown('<h1 class="header-main">📈 CERINȚA 3: Distribuții Numerice</h1>', 
-                unsafe_allow_html=True)
-    
-    st.markdown("""
-    ### Funcționalități:
-    - ✅ Selectare coloană numerică
-    - ✅ Histogram interactiv cu slider bins (10-100)
-    - ✅ Box plot
-    - ✅ Calcul și afișare medie, mediană, std
-    """)
-    
-    if 'original_data' not in st.session_state:
-        st.warning("⚠️ Încarcă mai întâi date în CERINȚA 1")
-        return
-    
-    dataset_df = st.session_state['original_data'].copy()
-    numeric_cols = get_numeric_columns(dataset_df)
-    
-    if not numeric_cols:
-        st.error("❌ Nu există coloane numerice în dataset")
-        return
-    
-    # Selectare coloană
-    st.markdown('<h2 class="header-section">🔢 Pasul 1: Selectează Coloană</h2>', 
-                unsafe_allow_html=True)
-    
-    selected_numeric_column = st.selectbox(
-        "Selectează coloană numerică:",
-        numeric_cols,
-        key="numeric_col_select"
-    )
-    
-    # Slider pentru bins
-    st.markdown('<h2 class="header-section">🎚️ Pasul 2: Configurează Bins</h2>', 
-                unsafe_allow_html=True)
-    
-    number_of_bins = st.slider(
-        "Număr de bins:",
-        min_value=10,
-        max_value=100,
-        value=30,
-        step=5,
-        key="bins_slider"
-    )
-    
-    # Histogram
-    st.markdown('<h2 class="header-section">📊 Pasul 3: Histogram Interactiv</h2>', 
-                unsafe_allow_html=True)
-    
-    histogram_fig = px.histogram(
-        dataset_df,
-        x=selected_numeric_column,
-        nbins=number_of_bins,
-        title=f'Histogram: {selected_numeric_column}',
-        marginal='box',
-        labels={selected_numeric_column: 'Valoare', 'count': 'Frecvență'}
-    )
-    st.plotly_chart(histogram_fig, use_container_width=True)
-    
-    # Box plot
-    st.markdown('<h2 class="header-section">📦 Pasul 4: Box Plot</h2>', 
-                unsafe_allow_html=True)
-    
-    boxplot_fig = px.box(
-        dataset_df,
-        y=selected_numeric_column,
-        title=f'Box Plot: {selected_numeric_column}',
-        points='outliers'
-    )
-    st.plotly_chart(boxplot_fig, use_container_width=True)
-    
-    # Statistici
-    st.markdown('<h2 class="header-section">📐 Pasul 5: Statistici</h2>', 
-                unsafe_allow_html=True)
-    
-    col1, col2, col3 = st.columns(3)
-    
-    column_mean = dataset_df[selected_numeric_column].mean()
-    column_median = dataset_df[selected_numeric_column].median()
-    column_std = dataset_df[selected_numeric_column].std()
-    
-    with col1:
-        st.metric("📊 Medie", f"{column_mean:.2f}")
-    with col2:
-        st.metric("📍 Mediană", f"{column_median:.2f}")
-    with col3:
-        st.metric("📉 Deviație Standard", f"{column_std:.2f}")
-    
-    # Tabel statistici detaliate
-    detailed_stats = pd.DataFrame({
-        'Metrică': ['Minim', 'Q1 (25%)', 'Mediană', 'Q3 (75%)', 'Maxim', 'Medie', 'Std Dev', 'Varianță'],
-        'Valoare': [
-            dataset_df[selected_numeric_column].min(),
-            dataset_df[selected_numeric_column].quantile(0.25),
-            column_median,
-            dataset_df[selected_numeric_column].quantile(0.75),
-            dataset_df[selected_numeric_column].max(),
-            column_mean,
-            column_std,
-            dataset_df[selected_numeric_column].var()
-        ]
-    })
-    
-    st.dataframe(detailed_stats, use_container_width=True)
-    
-    st.success("✅ CERINȚA 3 COMPLETĂ!")
-
-
-# ============= CERINȚA 4: DISTRIBUȚII CATEGORICE =============
-
-def requirement_4_categorical_distributions():
-    """CERINȚA 4: Count plots, frecvențe, procente pentru coloane categorice"""
-    
-    st.markdown('<h1 class="header-main">🏷️ CERINȚA 4: Distribuții Categorice</h1>', 
-                unsafe_allow_html=True)
-    
-    st.markdown("""
-    ### Funcționalități:
-    - ✅ Identificare automată coloane categorice
-    - ✅ Selectare coloană
-    - ✅ Count plot (bar chart)
-    - ✅ Tabel frecvențe absolute și procente
-    """)
-    
-    if 'original_data' not in st.session_state:
-        st.warning("⚠️ Încarcă mai întâi date în CERINȚA 1")
-        return
-    
-    dataset_df = st.session_state['original_data'].copy()
-    categorical_cols = get_categorical_columns(dataset_df)
-    
-    if not categorical_cols:
-        st.error("❌ Nu există coloane categorice în dataset")
-        return
-    
-    # Selectare coloană
-    st.markdown('<h2 class="header-section">🔍 Pasul 1: Selectează Coloană Categorică</h2>', 
-                unsafe_allow_html=True)
-    
-    selected_categorical_column = st.selectbox(
-        "Selectează coloană categorică:",
-        categorical_cols,
-        key="categorical_col_select"
-    )
-    
-    # Count plot
-    st.markdown('<h2 class="header-section">📊 Pasul 2: Count Plot</h2>', 
-                unsafe_allow_html=True)
-    
-    value_frequencies = dataset_df[selected_categorical_column].value_counts()
-    
-    countplot_fig = px.bar(
-        x=value_frequencies.index,
-        y=value_frequencies.values,
-        title=f'Frecvența Valorilor: {selected_categorical_column}',
-        labels={'x': selected_categorical_column, 'y': 'Frecvență'},
-        text=value_frequencies.values
-    )
-    countplot_fig.update_traces(textposition='outside')
-    countplot_fig.update_xaxes(tickangle=45)
-    st.plotly_chart(countplot_fig, use_container_width=True)
-    
-    # Tabel frecvențe
-    st.markdown('<h2 class="header-section">📋 Pasul 3: Tabel Frecvențe</h2>', 
-                unsafe_allow_html=True)
-    
-    frequency_table = pd.DataFrame({
-        'Categorie': value_frequencies.index,
-        'Frecvență Absolută': value_frequencies.values,
-        'Frecvență Relativă (%)': (value_frequencies.values / len(dataset_df) * 100).round(2)
-    })
-    
-    st.dataframe(frequency_table, use_container_width=True)
-    
-    # Statistici rezumat
-    st.markdown('<h2 class="header-section">📊 Statistici Rezumat</h2>', 
-                unsafe_allow_html=True)
-    
-    col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.metric("🏷️ Valori Unice", dataset_df[selected_categorical_column].nunique())
-    with col2:
-        most_common_value = dataset_df[selected_categorical_column].mode()[0] if len(dataset_df[selected_categorical_column].mode()) > 0 else 'N/A'
-        st.metric("⭐ Cel Mai Frecvent", most_common_value)
-    with col3:
-        max_frequency = value_frequencies.iloc[0] if len(value_frequencies) > 0 else 0
-        st.metric("📈 Frecvență Max", f"{max_frequency:,}")
-    with col4:
-        max_percentage = (max_frequency / len(dataset_df) * 100) if len(dataset_df) > 0 else 0
-        st.metric("📊 Procent Max", f"{max_percentage:.1f}%")
-    
-    st.success("✅ CERINȚA 4 COMPLETĂ!")
-
-
-# ============= CERINȚA 5: CORELAȚII ȘI OUTLIERI =============
-
-def requirement_5_correlations_and_outliers():
-    """CERINȚA 5: Corelații, heatmap, scatter plot, IQR outlieri"""
-    
-    st.markdown('<h1 class="header-main">🔗 CERINȚA 5: Corelații și Outlieri</h1>', 
-                unsafe_allow_html=True)
-    
-    st.markdown("""
-    ### Funcționalități:
-    - ✅ Matrice de corelație și heatmap
-    - ✅ Selectare două variabile pentru scatter plot
-    - ✅ Calcul coeficient Pearson
-    - ✅ Detecție outlieri cu IQR
-    - ✅ Afișare procent outlieri
-    - ✅ Vizualizare outlieri pe grafic
-    """)
-    
-    if 'original_data' not in st.session_state:
-        st.warning("⚠️ Încarcă mai întâi date în CERINȚA 1")
-        return
-    
-    dataset_df = st.session_state['original_data'].copy()
-    numeric_cols = get_numeric_columns(dataset_df)
-    
-    if not numeric_cols or len(numeric_cols) < 2:
-        st.error("❌ Sunt necesare cel puțin 2 coloane numerice")
-        return
-    
-    # ===== A) CORELAȚII =====
-    st.markdown('<h2 class="header-section">🔗 A) ANALIZA CORELAȚIILOR</h2>', 
-                unsafe_allow_html=True)
-    
-    # Calcul matrice corelație
-    correlation_method = st.radio(
-        "Metoda de corelație:",
-        ['pearson', 'spearman', 'kendall'],
-        horizontal=True,
-        key="corr_method"
-    )
-    
-    correlation_matrix = dataset_df[numeric_cols].corr(method=correlation_method)
-    
-    # Heatmap
-    st.markdown("#### Heatmap Corelații")
-    
-    heatmap_fig = px.imshow(
-        correlation_matrix,
-        text_auto='.2f',
-        aspect='auto',
-        color_continuous_scale='RdBu_r',
-        color_continuous_midpoint=0,
-        title=f'Matrice Corelație ({correlation_method.capitalize()})'
-    )
-    heatmap_fig.update_xaxes(tickangle=45)
-    st.plotly_chart(heatmap_fig, use_container_width=True)
-    
-    # Scatter plot
-    st.markdown("#### Scatter Plot - Două Variabile")
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        variable_x = st.selectbox("Variabila X:", numeric_cols, key="scatter_x")
-    
-    with col2:
-        variable_y = st.selectbox("Variabila Y:", numeric_cols, key="scatter_y", index=1 if len(numeric_cols) > 1 else 0)
-    
-    # Calcul Pearson corelație
-    pearson_correlation = dataset_df[variable_x].corr(dataset_df[variable_y])
-    
-    scatter_fig = px.scatter(
-        dataset_df,
-        x=variable_x,
-        y=variable_y,
-        title=f'Scatter Plot: {variable_x} vs {variable_y} (r={pearson_correlation:.3f})',
-        trendline='ols'
-    )
-    st.plotly_chart(scatter_fig, use_container_width=True)
-    
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.metric("🔗 Corelație Pearson", f"{pearson_correlation:.3f}")
-    with col2:
-        # Interpretare corelație
-        if abs(pearson_correlation) < 0.3:
-            correlation_strength = "Slabă"
-        elif abs(pearson_correlation) < 0.7:
-            correlation_strength = "Moderată"
-        else:
-            correlation_strength = "Puternică"
-        st.metric("💪 Forță", correlation_strength)
-    with col3:
-        correlation_direction = "Pozitivă" if pearson_correlation > 0 else "Negativă"
-        st.metric("🔄 Direcție", correlation_direction)
-    
-    # ===== B) OUTLIERI =====
-    st.markdown('<h2 class="header-section">⚠️ B) DETECȚIE OUTLIERI</h2>', 
-                unsafe_allow_html=True)
-    
-    outlier_detection_tabs = st.tabs(numeric_cols)
-    
-    for tab_index, numeric_column in enumerate(numeric_cols):
-        with outlier_detection_tabs[tab_index]:
-            st.markdown(f"### Analiza Outlierilor: {numeric_column}")
+        st.markdown("---")
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            st.metric("Coloane Numerice", len(numeric_cols))
+            if numeric_cols:
+                st.caption(", ".join(numeric_cols[:3]) + ("..." if len(numeric_cols) > 3 else ""))
+        
+        with col2:
+            st.metric("Coloane Categorice", len(categorical_cols))
+            if categorical_cols:
+                st.caption(", ".join(categorical_cols[:3]) + ("..." if len(categorical_cols) > 3 else ""))
+        
+        with col3:
+            st.metric("Total Features", len(numeric_cols) + len(categorical_cols))
+        
+        st.markdown("---")
+        st.subheader("⚙️ Parametri Preprocesare")
+        
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            st.markdown("**Numerice**")
+            impute_strategy = st.selectbox(
+                "Imputare lipsă:",
+                ['mean', 'median', 'most_frequent'],
+                key="impute_strat"
+            )
             
-            # Calcul IQR
-            Q1_value = dataset_df[numeric_column].quantile(0.25)
-            Q3_value = dataset_df[numeric_column].quantile(0.75)
-            IQR_value = Q3_value - Q1_value
+            scaling_method = st.selectbox(
+                "Scalare:",
+                ['standard', 'minmax', 'none'],
+                key="scaling"
+            )
+        
+        with col2:
+            st.markdown("**Feature Selection (opțional)**")
+            use_feature_selection = st.checkbox("Folosește SelectKBest?", value=False)
             
-            lower_threshold = Q1_value - 1.5 * IQR_value
-            upper_threshold = Q3_value + 1.5 * IQR_value
+            if use_feature_selection:
+                k_features = st.slider("Număr features pentru selectare:", 1, len(st.session_state.selected_features), 
+                                     min(5, len(st.session_state.selected_features)))
+            else:
+                k_features = None
+        
+        st.markdown("---")
+        
+        if st.button("🔨 Construiește Pipeline", use_container_width=True, type="primary"):
+            try:
+                # Build preprocessor
+                preprocessor = build_preprocessor(numeric_cols, categorical_cols, impute_strategy, scaling_method)
+                
+                # Create full pipeline with optional feature selection
+                if use_feature_selection and k_features:
+                    pipeline = Pipeline([
+                        ('preprocessor', preprocessor),
+                        ('feature_selection', SelectKBest(score_func=f_classif if st.session_state.problem_type == 'classification' else f_regression, 
+                                                         k=k_features))
+                    ])
+                else:
+                    pipeline = Pipeline([
+                        ('preprocessor', preprocessor)
+                    ])
+                
+                st.session_state.preprocessor = pipeline
+                st.session_state.numeric_cols = numeric_cols
+                st.session_state.categorical_cols = categorical_cols
+                
+                st.markdown("<div class='success-message'>✅ Pipeline construit! Mergi la Train/Test Split.</div>", unsafe_allow_html=True)
+                
+            except Exception as e:
+                st.error(f"❌ Eroare: {e}")
+        
+        st.markdown("---")
+        st.subheader("📋 Rezumat Pipeline")
+        
+        summary = f"""
+        - **Imputare numerice**: {impute_strategy}
+        - **Scalare**: {scaling_method if scaling_method != 'none' else 'Fără scalare'}
+        - **Feature Selection**: {f"Primele {k_features} features" if use_feature_selection else "Disabled"}
+        - **Status**: {'✅ Construit' if st.session_state.preprocessor else '❌ Nu construit'}
+        """
+        st.info(summary)
+
+# ============================================================================
+# SECTION: PART 3 - TRAIN/TEST SPLIT
+# ============================================================================
+elif selected_section == "📊 Part 3: Train/Test Split":
+    if st.session_state.preprocessor is None:
+        st.error("❌ Trebuie să construiești Pipeline mai întâi!")
+    else:
+        st.markdown("<div class='header-section'>📊 Part 3: Train/Test Split</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            test_size = st.slider("Test Size (%):", 10, 50, 20) / 100
+        
+        with col2:
+            random_state = st.number_input("Random State:", value=42, min_value=0, max_value=10000)
+        
+        with col3:
+            split_type = st.selectbox("Tip Split:", ["Train/Test", "Train/Val/Test"])
+        
+        st.markdown("---")
+        
+        if st.button("✂️ Split Date", use_container_width=True, type="primary"):
+            try:
+                df = st.session_state.data
+                X = df[st.session_state.selected_features].copy()
+                y = df[st.session_state.target_col].copy()
+                
+                # Encode target if categorical
+                if st.session_state.problem_type == 'classification' and y.dtype == 'object':
+                    le = LabelEncoder()
+                    y = le.fit_transform(y)
+                    st.session_state.label_encoder = le
+                
+                # Check if stratification is possible
+                can_use_stratify = can_stratify(y) if st.session_state.problem_type == 'classification' else False
+                
+                if split_type == "Train/Test":
+                    X_train, X_test, y_train, y_test = train_test_split(
+                        X, y, test_size=test_size, random_state=random_state, 
+                        stratify=y if can_use_stratify else None
+                    )
+                    
+                    st.session_state.X_train = X_train
+                    st.session_state.X_test = X_test
+                    st.session_state.y_train = y_train
+                    st.session_state.y_test = y_test
+                    st.session_state.val_data = None
+                
+                else:  # Train/Val/Test
+                    val_size = st.slider("Validation Size (%):", 5, 30, 15) / 100
+                    
+                    X_train, X_temp, y_train, y_temp = train_test_split(
+                        X, y, test_size=(test_size + val_size), random_state=random_state, 
+                        stratify=y if can_use_stratify else None
+                    )
+                    
+                    val_ratio = val_size / (test_size + val_size)
+                    X_val, X_test, y_val, y_test = train_test_split(
+                        X_temp, y_temp, test_size=1-val_ratio, random_state=random_state,
+                        stratify=y_temp if can_use_stratify else None
+                    )
+                    
+                    st.session_state.X_train = X_train
+                    st.session_state.X_val = X_val
+                    st.session_state.X_test = X_test
+                    st.session_state.y_train = y_train
+                    st.session_state.y_val = y_val
+                    st.session_state.y_test = y_test
+                    st.session_state.val_data = True
+                
+                # Preprocess data
+                X_train_processed = st.session_state.preprocessor.fit_transform(st.session_state.X_train)
+                X_test_processed = st.session_state.preprocessor.transform(st.session_state.X_test)
+                
+                st.session_state.X_train_processed = X_train_processed
+                st.session_state.X_test_processed = X_test_processed
+                st.session_state.random_state = random_state
+                
+                # Info message
+                if not can_use_stratify and st.session_state.problem_type == 'classification':
+                    st.info("⚠️ Stratificare dezactivată: una din clase are < 2 elemente")
+                
+                st.markdown("<div class='success-message'>✅ Split și Preprocessing terminat! Mergi la ML Models.</div>", unsafe_allow_html=True)
+                
+            except Exception as e:
+                st.error(f"❌ Eroare: {e}")
+        
+        st.markdown("---")
+        
+        if st.session_state.X_train_processed is not None:
+            st.subheader("📊 Dimensiuni Dataset")
             
-            # Identificare outlieri
-            is_outlier_mask = (dataset_df[numeric_column] < lower_threshold) | (dataset_df[numeric_column] > upper_threshold)
-            outliers_count = is_outlier_mask.sum()
-            outliers_percentage = (outliers_count / len(dataset_df) * 100) if len(dataset_df) > 0 else 0
-            
-            # Metrici
             col1, col2, col3, col4 = st.columns(4)
+            
             with col1:
-                st.metric("📊 Total Valori", len(dataset_df))
+                st.metric("Train Set", f"{st.session_state.X_train_processed.shape[0]} rânduri")
             with col2:
-                st.metric("⚠️ Outlieri", outliers_count)
+                st.metric("Test Set", f"{st.session_state.X_test_processed.shape[0]} rânduri")
             with col3:
-                st.metric("📉 Procent", f"{outliers_percentage:.2f}%")
+                st.metric("Features", f"{st.session_state.X_train_processed.shape[1]}")
             with col4:
-                st.metric("✅ Normal", len(dataset_df) - outliers_count)
+                if st.session_state.val_data:
+                    st.metric("Val Set", f"{st.session_state.X_val.shape[0]} rânduri")
+
+# ============================================================================
+# SECTION: PART 4 - ML MODELS
+# ============================================================================
+elif selected_section == "🤖 Part 4: ML Models":
+    if st.session_state.X_train_processed is None:
+        st.error("❌ Trebuie să faci Split mai întâi!")
+    else:
+        st.markdown("<div class='header-section'>🤖 Part 4: Selectare și Antrenare Modele</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+        
+        # Select models
+        if st.session_state.problem_type == 'classification':
+            available_models = {
+                'Logistic Regression': {
+                    'C': (0.001, 10.0, 1.0),
+                    'max_iter': (100, 5000, 1000)
+                },
+                'Random Forest': {
+                    'n_estimators': (10, 500, 100),
+                    'max_depth': (2, 50, None)
+                },
+                'SVM': {
+                    'C': (0.1, 100.0, 1.0),
+                    'kernel': ['rbf', 'linear', 'poly']
+                },
+                'KNN': {
+                    'n_neighbors': (2, 30, 5),
+                    'weights': ['uniform', 'distance']
+                },
+                'XGBoost': {
+                    'n_estimators': (50, 500, 100),
+                    'max_depth': (2, 20, 6),
+                    'learning_rate': (0.01, 0.5, 0.1)
+                }
+            }
+        else:
+            available_models = {
+                'Linear Regression': {},
+                'Ridge': {
+                    'alpha': (0.001, 100.0, 1.0)
+                },
+                'Lasso': {
+                    'alpha': (0.001, 100.0, 1.0),
+                    'max_iter': (100, 10000, 1000)
+                },
+                'Random Forest': {
+                    'n_estimators': (10, 500, 100),
+                    'max_depth': (2, 50, None)
+                },
+                'SVR': {
+                    'C': (0.1, 100.0, 1.0),
+                    'kernel': ['rbf', 'linear', 'poly']
+                },
+                'XGBoost': {
+                    'n_estimators': (50, 500, 100),
+                    'max_depth': (2, 20, 6),
+                    'learning_rate': (0.01, 0.5, 0.1)
+                }
+            }
+        
+        selected_models = st.multiselect(
+            "📋 Selectează Modele:",
+            list(available_models.keys()),
+            default=list(available_models.keys())[:3]
+        )
+        
+        st.markdown("---")
+        
+        # Hyperparameters
+        st.subheader("⚙️ Hyperparametri")
+        
+        hyperparams = {}
+        cols = st.columns(min(2, len(selected_models)))
+        
+        for idx, model_name in enumerate(selected_models):
+            with cols[idx % len(cols)]:
+                st.markdown(f"**{model_name}**")
+                
+                hyperparams[model_name] = {}
+                
+                for param, config in available_models[model_name].items():
+                    if isinstance(config, tuple):
+                        if config[2] is None:
+                            # For max_depth None handling
+                            hyperparams[model_name][param] = st.slider(
+                                f"{param} ({model_name}):",
+                                int(config[0]), int(config[1]), int(config[1])
+                            )
+                        else:
+                            hyperparams[model_name][param] = st.slider(
+                                f"{param} ({model_name}):",
+                                config[0], config[1], config[2], step=0.01 if isinstance(config[2], float) else 1
+                            )
+                    else:
+                        hyperparams[model_name][param] = st.selectbox(
+                            f"{param} ({model_name}):",
+                            config
+                        )
+        
+        st.markdown("---")
+        
+        # Train models
+        if st.button("🚀 Antrenează Modele", use_container_width=True, type="primary"):
+            progress_bar = st.progress(0)
+            status_text = st.empty()
             
-            # Box plot cu outlieri
-            boxplot_outlier_fig = px.box(
-                dataset_df,
-                y=numeric_column,
-                points='all',
-                title=f'Box Plot: {numeric_column} (IQR Method)',
-                labels={numeric_column: 'Valoare'}
+            models_trained = {}
+            metrics_results = {}
+            
+            for idx, model_name in enumerate(selected_models):
+                status_text.text(f"Antrenez {model_name}...")
+                
+                try:
+                    # Get model with hyperparameters
+                    model = get_model(model_name, st.session_state.problem_type, hyperparams[model_name])
+                    
+                    # Train
+                    model.fit(st.session_state.X_train_processed, st.session_state.y_train)
+                    
+                    # Predict
+                    y_pred = model.predict(st.session_state.X_test_processed)
+                    
+                    # Get probabilities if available
+                    y_pred_proba = None
+                    if hasattr(model, 'predict_proba'):
+                        try:
+                            y_pred_proba = model.predict_proba(st.session_state.X_test_processed)
+                        except:
+                            pass
+                    
+                    # Calculate metrics
+                    metrics = calculate_metrics(st.session_state.y_test, y_pred, y_pred_proba, st.session_state.problem_type)
+                    
+                    models_trained[model_name] = model
+                    metrics_results[model_name] = metrics
+                    
+                except Exception as e:
+                    st.error(f"❌ Eroare la antrenare {model_name}: {e}")
+                
+                progress_bar.progress((idx + 1) / len(selected_models))
+            
+            st.session_state.models = models_trained
+            st.session_state.metrics = metrics_results
+            
+            status_text.text("✅ Toate modelele antrenate!")
+            st.markdown("<div class='success-message'>✅ Antrenare finalizată! Mergi la Evaluare.</div>", unsafe_allow_html=True)
+
+# ============================================================================
+# SECTION: PART 5 - EVALUATION & COMPARISON
+# ============================================================================
+elif selected_section == "📈 Part 5: Evaluare & Comparație":
+    if not st.session_state.models:
+        st.markdown("<div class='header-section'>📈 Part 5: Evaluare și Comparație Modele</div>", unsafe_allow_html=True)
+        
+        st.warning("⚠️ Niciun model antrenat!")
+        
+        st.markdown("---")
+        st.subheader("📊 Tabel Comparativ Metrici")
+        
+        # Mock data for preview
+        if st.session_state.problem_type == 'regression' or st.session_state.problem_type is None:
+            mock_data = {
+                'Model': ['Linear Regression', 'Ridge', 'Lasso', 'Random Forest', 'SVR'],
+                'MAE': [2.1234, 1.9876, 2.3456, 1.7654, 2.5432],
+                'MSE': [5.8765, 5.2345, 6.4321, 4.8765, 7.1234],
+                'RMSE': [2.4244, 2.2873, 2.5363, 2.2078, 2.6689],
+                'R²': [0.9876, 0.9912, 0.9765, 0.9945, 0.9654]
+            }
+        else:
+            mock_data = {
+                'Model': ['Logistic Regression', 'Random Forest', 'SVM', 'KNN', 'XGBoost'],
+                'Accuracy': [0.9500, 0.9750, 0.9250, 0.9100, 0.9850],
+                'Precision': [0.9456, 0.9732, 0.9180, 0.8950, 0.9834],
+                'Recall': [0.9534, 0.9762, 0.9312, 0.9210, 0.9856],
+                'F1': [0.9495, 0.9747, 0.9245, 0.9079, 0.9845]
+            }
+        
+        mock_df = pd.DataFrame(mock_data)
+        st.dataframe(mock_df, use_container_width=True)
+        
+        st.markdown("---")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            if st.session_state.problem_type == 'classification':
+                st.selectbox("Alege metrica pentru 'best model':", ['Accuracy', 'Precision', 'Recall', 'F1'])
+            else:
+                st.selectbox("Alege metrica pentru 'best model':", ['R²', 'MAE', 'RMSE'])
+        
+        with col2:
+            if st.session_state.problem_type == 'regression' or st.session_state.problem_type is None:
+                st.metric("🏆 Best Model", "Random Forest")
+            else:
+                st.metric("🏆 Best Model", "XGBoost")
+        
+        st.markdown("---")
+        st.subheader("📋 Metrici Detaliate ")
+        
+        col1, col2 = st.columns(2)
+        
+        if st.session_state.problem_type == 'classification':
+            with col1:
+                st.metric("Accuracy", "0.9850")
+                st.metric("Precision", "0.9834")
+            with col2:
+                st.metric("Recall", "0.9856")
+                st.metric("F1 Score", "0.9845")
+        else:
+            with col1:
+                st.metric("MAE", "1.7654")
+                st.metric("MSE", "4.8765")
+            with col2:
+                st.metric("RMSE", "2.2078")
+                st.metric("R² Score", "0.9945")
+        
+        st.markdown("---")
+        st.subheader("📊 Comparație Vizuală ")
+        
+        # Mock visualization
+        fig = px.bar(
+            mock_df,
+            x='Model',
+            y=mock_df.columns[1:],
+            title='Comparație Modele - Metrici (Preview)',
+            barmode='group'
+        )
+        st.plotly_chart(fig, use_container_width=True)
+        
+        st.info("💡 **Antrenează modele în Part 4 pentru a vedea rezultate reale!**")
+    
+    else:
+        st.markdown("<div class='header-section'>📈 Part 5: Evaluare și Comparație Modele</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+        st.subheader("📊 Tabel Comparativ Metrici")
+        
+        # Build comparison table
+        if st.session_state.problem_type == 'classification':
+            metrics_to_show = ['Accuracy', 'Precision', 'Recall', 'F1']
+        else:
+            metrics_to_show = ['MAE', 'MSE', 'RMSE', 'R²']
+        
+        comparison_data = []
+        for model_name, metrics in st.session_state.metrics.items():
+            row = {'Model': model_name}
+            for metric in metrics_to_show:
+                if metric in metrics:
+                    row[metric] = f"{metrics[metric]:.4f}"
+                else:
+                    row[metric] = "N/A"
+            comparison_data.append(row)
+        
+        comparison_df = pd.DataFrame(comparison_data)
+        st.dataframe(comparison_df, use_container_width=True)
+        
+        st.markdown("---")
+        
+        # Best model selection
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            if st.session_state.problem_type == 'classification':
+                metric_to_best = st.selectbox("Alege metrica pentru 'best model':", ['Accuracy', 'Precision', 'Recall', 'F1'])
+            else:
+                metric_to_best = st.selectbox("Alege metrica pentru 'best model':", ['R²', 'MAE', 'RMSE'])
+        
+        with col2:
+            best_model_name = max(
+                st.session_state.metrics.keys(),
+                key=lambda x: st.session_state.metrics[x].get(metric_to_best, float('-inf'))
             )
             
-            boxplot_outlier_fig.add_hline(
-                y=lower_threshold,
-                line_dash="dash",
-                line_color="red",
-                annotation_text=f"Lower: {lower_threshold:.2f}"
+            st.metric("🏆 Best Model", best_model_name)
+        
+        st.markdown("---")
+        
+        # Detailed metrics
+        st.subheader("📋 Metrici Detaliate")
+        
+        selected_model = st.selectbox("Selectează Model:", list(st.session_state.models.keys()))
+        
+        col1, col2 = st.columns(2)
+        
+        metrics = st.session_state.metrics[selected_model]
+        
+        if st.session_state.problem_type == 'classification':
+            with col1:
+                st.metric("Accuracy", f"{metrics.get('Accuracy', 0):.4f}")
+                st.metric("Precision", f"{metrics.get('Precision', 0):.4f}")
+            with col2:
+                st.metric("Recall", f"{metrics.get('Recall', 0):.4f}")
+                st.metric("F1 Score", f"{metrics.get('F1', 0):.4f}")
+            
+            if 'ROC-AUC' in metrics:
+                st.metric("ROC-AUC", f"{metrics['ROC-AUC']:.4f}")
+            
+            # Confusion Matrix
+            if 'conf_matrix' in metrics:
+                st.markdown("---")
+                st.subheader("🎯 Confusion Matrix")
+                
+                cm = metrics['conf_matrix']
+                fig, ax = plt.subplots(figsize=(6, 5))
+                sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', ax=ax, cbar=False)
+                ax.set_xlabel('Predicted')
+                ax.set_ylabel('Actual')
+                st.pyplot(fig)
+        
+        else:
+            with col1:
+                st.metric("MAE", f"{metrics.get('MAE', 0):.4f}")
+                st.metric("MSE", f"{metrics.get('MSE', 0):.4f}")
+            with col2:
+                st.metric("RMSE", f"{metrics.get('RMSE', 0):.4f}")
+                st.metric("R² Score", f"{metrics.get('R²', 0):.4f}")
+        
+        st.markdown("---")
+        
+        # Visualization
+        st.subheader("📊 Comparație Vizuală")
+        
+        # Convert metrics to DataFrame for visualization
+        viz_data = []
+        for model_name, model_metrics in st.session_state.metrics.items():
+            for metric_key, metric_value in model_metrics.items():
+                if metric_key != 'conf_matrix' and isinstance(metric_value, (int, float)):
+                    viz_data.append({
+                        'Model': model_name,
+                        'Metrica': metric_key,
+                        'Valoare': metric_value
+                    })
+        
+        viz_df = pd.DataFrame(viz_data)
+        
+        if not viz_df.empty:
+            fig = px.bar(
+                viz_df,
+                x='Model',
+                y='Valoare',
+                color='Metrica',
+                barmode='group',
+                title='Comparație Modele - Metrici'
             )
-            boxplot_outlier_fig.add_hline(
-                y=upper_threshold,
-                line_dash="dash",
-                line_color="red",
-                annotation_text=f"Upper: {upper_threshold:.2f}"
-            )
-            
-            st.plotly_chart(boxplot_outlier_fig, use_container_width=True)
-            
-            # Informații IQR
-            iqr_info_col1, iqr_info_col2 = st.columns(2)
-            
-            with iqr_info_col1:
-                st.markdown("**Statistici IQR:**")
-                iqr_stats = pd.DataFrame({
-                    'Metrică': ['Q1 (25%)', 'Q3 (75%)', 'IQR', 'Lower Fence', 'Upper Fence'],
-                    'Valoare': [Q1_value, Q3_value, IQR_value, lower_threshold, upper_threshold]
-                })
-                st.dataframe(iqr_stats, use_container_width=True)
-            
-            with iqr_info_col2:
-                st.markdown("**Statistici Generale:**")
-                general_stats = pd.DataFrame({
-                    'Metrică': ['Minim', 'Mediana', 'Maxim', 'Medie', 'Std Dev'],
-                    'Valoare': [
-                        dataset_df[numeric_column].min(),
-                        dataset_df[numeric_column].median(),
-                        dataset_df[numeric_column].max(),
-                        dataset_df[numeric_column].mean(),
-                        dataset_df[numeric_column].std()
-                    ]
-                })
-                st.dataframe(general_stats, use_container_width=True)
-            
-            # Afișare outlieri
-            if outliers_count > 0:
-                with st.expander(f"👁️ Vezi Outlieri ({outliers_count})"):
-                    outliers_dataframe = dataset_df[is_outlier_mask][[numeric_column]]
-                    st.dataframe(outliers_dataframe.head(20), use_container_width=True)
-    
-    st.success("✅ CERINȚA 5 COMPLETĂ!")
+            st.plotly_chart(fig, use_container_width=True)
 
+# ============================================================================
+# SECTION: PREDICTIONS
+# ============================================================================
+elif selected_section == "🎯 Predicții":
+    if not st.session_state.models:
+        st.error("❌ Trebuie să antreni modele mai întâi!")
+    else:
+        st.markdown("<div class='header-section'>🎯 Predicții pe Date Noi</div>", unsafe_allow_html=True)
+        
+        st.markdown("---")
+        
+        st.subheader("📝 Introdu date pentru predicție:")
+        
+        # Select model for prediction
+        selected_model_pred = st.selectbox("Alege model pentru predicție:", list(st.session_state.models.keys()))
+        
+        st.markdown("---")
+        
+        # Input method
+        input_method = st.radio("Cum vrei să introduci date?", ["Manual", "CSV File"])
+        
+        if input_method == "Manual":
+            input_data = {}
+            cols = st.columns(2)
+            
+            for idx, feature in enumerate(st.session_state.selected_features):
+                with cols[idx % 2]:
+                    if feature in st.session_state.numeric_cols:
+                        input_data[feature] = st.number_input(f"{feature}:", value=0.0)
+                    else:
+                        unique_vals = st.session_state.data[feature].unique()
+                        input_data[feature] = st.selectbox(f"{feature}:", unique_vals)
+            
+            if st.button("🔮 Predicție", type="primary", use_container_width=True):
+                try:
+                    # Create dataframe from input
+                    input_df = pd.DataFrame([input_data])
+                    
+                    # Preprocess
+                    X_input = st.session_state.preprocessor.transform(input_df)
+                    
+                    # Predict
+                    model = st.session_state.models[selected_model_pred]
+                    prediction = model.predict(X_input)[0]
+                    
+                    if st.session_state.problem_type == 'classification':
+                        if hasattr(st.session_state, 'label_encoder'):
+                            pred_label = st.session_state.label_encoder.inverse_transform([int(prediction)])[0]
+                        else:
+                            pred_label = prediction
+                        
+                        st.markdown("<div class='success-message'>", unsafe_allow_html=True)
+                        st.markdown(f"### 🎯 Predicție: **{pred_label}**")
+                        st.markdown("</div>", unsafe_allow_html=True)
+                        
+                        if hasattr(model, 'predict_proba'):
+                            proba = model.predict_proba(X_input)[0]
+                            st.subheader("📊 Probabilități")
+                            
+                            for idx, prob in enumerate(proba):
+                                if hasattr(st.session_state, 'label_encoder'):
+                                    label = st.session_state.label_encoder.classes_[idx]
+                                else:
+                                    label = idx
+                                st.progress(prob, text=f"{label}: {prob:.2%}")
+                    else:
+                        st.markdown("<div class='success-message'>", unsafe_allow_html=True)
+                        st.markdown(f"### 📈 Predicție: **{prediction:.4f}**")
+                        st.markdown("</div>", unsafe_allow_html=True)
+                
+                except Exception as e:
+                    st.error(f"❌ Eroare: {e}")
+        
+        else:  # CSV File
+            uploaded_pred_file = st.file_uploader("Selectează CSV pentru predicții:", type=['csv'])
+            
+            if uploaded_pred_file:
+                try:
+                    pred_df = pd.read_csv(uploaded_pred_file)
+                    
+                    if st.button("🔮 Predicții Batch", type="primary", use_container_width=True):
+                        # Preprocess
+                        X_pred = st.session_state.preprocessor.transform(pred_df[st.session_state.selected_features])
+                        
+                        # Predict
+                        model = st.session_state.models[selected_model_pred]
+                        predictions = model.predict(X_pred)
+                        
+                        if st.session_state.problem_type == 'classification' and hasattr(st.session_state, 'label_encoder'):
+                            predictions = st.session_state.label_encoder.inverse_transform([int(p) for p in predictions])
+                        
+                        result_df = pred_df.copy()
+                        result_df['Predicție'] = predictions
+                        
+                        st.dataframe(result_df, use_container_width=True)
+                        
+                        # Download results
+                        csv = result_df.to_csv(index=False)
+                        st.download_button(
+                            label="📥 Download Rezultate",
+                            data=csv,
+                            file_name=f"predictions_{selected_model_pred}.csv",
+                            mime="text/csv"
+                        )
+                
+                except Exception as e:
+                    st.error(f"❌ Eroare: {e}")
 
-# ============= MENIU NAVIGARE =============
-
-def main():
-    """Funcția principală - Meniu de navigare"""
-    
-    st.sidebar.markdown("# 📊 EDA cu Streamlit")
-    st.sidebar.markdown("---")
-    
-    requirements = [
-        "Cerința 1: Încărcare și Filtrare",
-        "Cerința 2: Analiza Descriptivă",
-        "Cerința 3: Distribuții Numerice",
-        "Cerința 4: Distribuții Categorice",
-        "Cerința 5: Corelații și Outlieri"
-    ]
-    
-    selected_requirement = st.sidebar.radio(
-        "Selectează Cerință:",
-        requirements,
-        key="main_nav"
-    )
-    
-    st.sidebar.markdown("---")
-    st.sidebar.info("💡 Completeaza cerințele in ordine!")
-    
-    # Router
-    if selected_requirement == "Cerința 1: Încărcare și Filtrare":
-        requirement_1_load_and_filter_data()
-    elif selected_requirement == "Cerința 2: Analiza Descriptivă":
-        requirement_2_descriptive_analysis()
-    elif selected_requirement == "Cerința 3: Distribuții Numerice":
-        requirement_3_numeric_distributions()
-    elif selected_requirement == "Cerința 4: Distribuții Categorice":
-        requirement_4_categorical_distributions()
-    elif selected_requirement == "Cerința 5: Corelații și Outlieri":
-        requirement_5_correlations_and_outliers()
-
-
-if __name__ == "__main__":
-    main()
+# ============================================================================
+# Footer
+# ============================================================================
+st.markdown("---")
+st.markdown("""
+<div style="text-align: center; color: #666;">
+    <p>🤖 EDA & ML Platform v1.0 | Built with Streamlit & Scikit-learn</p>
+</div>
+""", unsafe_allow_html=True)
